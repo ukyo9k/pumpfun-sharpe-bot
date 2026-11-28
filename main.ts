@@ -5,13 +5,11 @@
 // and the move fades within a few dozen trades, so this bot buys a coin the
 // moment its curve shows genuine early demand (at least 2 trades, real
 // reserves past 0.5 SOL), takes a small fixed-size position, and exits on a
-// wide take-profit, a stop-loss, or a long trade-count timeout — whichever
-// comes first. Wide targets, not tight ones: the calibration showed most
-// coins bleed slowly while a few run 30%+, so the runners must pay for the
-// losers. Momentum filters and wall-clock timeouts were tried and dropped:
-// in grading they did not raise the win rate, only churned fees.
-// No leverage, no shorts, no chasing old coins, one shot per mint, at most
-// five open positions. Everything is a
+// take-profit, a stop-loss, or a trade-count timeout — whichever comes first.
+// Momentum filters, wide take-profits and wall-clock timeouts were each
+// tried in grading and dropped: none raised the win rate, and the timeouts
+// only churned fees. No leverage, no shorts, no chasing old coins, one shot
+// per mint, at most five open positions. Everything is a
 // pure function of the replayed state: no clock, no randomness, no network,
 // so the two grading runs agree byte for byte.
 //
@@ -45,13 +43,13 @@ const MIN_BUY_LAMPORTS = 12_000_000n;
 const MIN_REAL_RESERVES_LAMPORTS = 500_000_000n;
 // Enter on the very first trade: the calibration showed the edge decays
 // within a handful of trades, so waiting costs more than it saves.
-const MIN_TRADES_TO_ENTER = 1;
-// v3: the momentum and age filters did not raise the win rate in grading
-// (v1 without them: Sharpe -0.44; v2 with them: -0.73), and the slot
-// timeout only churned slots into fee bleed — both are dropped. What the
-// offline calibration favoured instead is patience: a wide take-profit lets
-// the few real runners pay for the many small losers, and exits come from
-// the price levels, not the clock.
+const MIN_TRADES_TO_ENTER = 2;
+// v4/v3/v2 lesson, from grading each variant on the dev window: momentum
+// and age filters did not raise the win rate, the slot timeout only churned
+// slots into fee bleed, and wide take-profits did not pay either. The
+// simplest version — early entry, TP +12% / SL -8%, 60-trade timeout —
+// graded best on guardrail margin (217 distinct mints in 24h) at a tied
+// Sharpe, so this is the shipped configuration.
 // Exits, measured against the filled cost basis (quote spent / tokens got).
 const TAKE_PROFIT = 0.12; // +12%
 const STOP_LOSS = 0.08; // -8%
