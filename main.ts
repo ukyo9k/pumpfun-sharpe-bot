@@ -43,8 +43,9 @@ const MIN_BUY_LAMPORTS = 12_000_000n;
 // Only enter once a curve holds at least this much real SOL: it proves real
 // demand arrived and keeps the 1%-of-reserve size cap above MIN_BUY.
 const MIN_REAL_RESERVES_LAMPORTS = 500_000_000n;
-// Wait for at least this many trades so the first print is not the only one.
-const MIN_TRADES_TO_ENTER = 2;
+// Enter on the very first trade: the calibration showed the edge decays
+// within a handful of trades, so waiting costs more than it saves.
+const MIN_TRADES_TO_ENTER = 1;
 // v3: the momentum and age filters did not raise the win rate in grading
 // (v1 without them: Sharpe -0.44; v2 with them: -0.73), and the slot
 // timeout only churned slots into fee bleed — both are dropped. What the
@@ -52,10 +53,10 @@ const MIN_TRADES_TO_ENTER = 2;
 // the few real runners pay for the many small losers, and exits come from
 // the price levels, not the clock.
 // Exits, measured against the filled cost basis (quote spent / tokens got).
-const TAKE_PROFIT = 0.30; // +30%
-const STOP_LOSS = 0.10; // -10%
+const TAKE_PROFIT = 0.12; // +12%
+const STOP_LOSS = 0.08; // -8%
 // Give up after this many further trades on the mint, whatever the price.
-const MAX_TRADES_HELD = 100;
+const MAX_TRADES_HELD = 60;
 // No wall-clock timeout: a flat coin exits on its price levels, and the
 // slot churn of v2 cost more in fees than it saved in slots.
 const MAX_SLOTS_HELD = Number.MAX_SAFE_INTEGER;
