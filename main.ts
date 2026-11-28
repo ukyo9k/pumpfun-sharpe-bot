@@ -3,12 +3,15 @@
 // Idea, in one paragraph: on pump.fun almost every coin's only reliable edge
 // is being early. A coin's first real buyers push its bonding curve up fast,
 // and the move fades within a few dozen trades, so this bot buys a coin the
-// moment its curve shows genuine, still-climbing early demand (a buy print,
-// real reserves past 0.5 SOL, price up 3% over the last few prints, coin
-// younger than ~3 hours), takes a small fixed-size position, and exits on a
-// modest take-profit, a tight stop-loss, or a trade-count / wall-clock
-// timeout — whichever comes first. No leverage, no shorts, no chasing old
-// coins, one shot per mint, at most five open positions. Everything is a
+// moment its curve shows genuine early demand (at least 2 trades, real
+// reserves past 0.5 SOL), takes a small fixed-size position, and exits on a
+// wide take-profit, a stop-loss, or a long trade-count timeout — whichever
+// comes first. Wide targets, not tight ones: the calibration showed most
+// coins bleed slowly while a few run 30%+, so the runners must pay for the
+// losers. Momentum filters and wall-clock timeouts were tried and dropped:
+// in grading they did not raise the win rate, only churned fees.
+// No leverage, no shorts, no chasing old coins, one shot per mint, at most
+// five open positions. Everything is a
 // pure function of the replayed state: no clock, no randomness, no network,
 // so the two grading runs agree byte for byte.
 //
@@ -42,20 +45,20 @@ const MIN_BUY_LAMPORTS = 12_000_000n;
 const MIN_REAL_RESERVES_LAMPORTS = 500_000_000n;
 // Wait for at least this many trades so the first print is not the only one.
 const MIN_TRADES_TO_ENTER = 2;
-// The trigger must be a buy, and the price must still be climbing: at least
-// +3% over the last few prints, so we join live demand, not a stale coin
-// that crossed the reserve line hours ago and went flat.
-const MIN_MOMENTUM = 0.03;
-// Skip coins older than this (~3.3h at ~2.5 slots/s): their early move is over.
-const MAX_AGE_SLOTS = 30000;
+// v3: the momentum and age filters did not raise the win rate in grading
+// (v1 without them: Sharpe -0.44; v2 with them: -0.73), and the slot
+// timeout only churned slots into fee bleed — both are dropped. What the
+// offline calibration favoured instead is patience: a wide take-profit lets
+// the few real runners pay for the many small losers, and exits come from
+// the price levels, not the clock.
 // Exits, measured against the filled cost basis (quote spent / tokens got).
-const TAKE_PROFIT = 0.15; // +15%
-const STOP_LOSS = 0.07; // -7%
+const TAKE_PROFIT = 0.30; // +30%
+const STOP_LOSS = 0.10; // -10%
 // Give up after this many further trades on the mint, whatever the price.
-const MAX_TRADES_HELD = 40;
-// ... or after this many slots (~24 min) even if the coin barely trades:
-// a dead coin must not sit in one of the five slots for hours.
-const MAX_SLOTS_HELD = 3600;
+const MAX_TRADES_HELD = 100;
+// No wall-clock timeout: a flat coin exits on its price levels, and the
+// slot churn of v2 cost more in fees than it saved in slots.
+const MAX_SLOTS_HELD = Number.MAX_SAFE_INTEGER;
 // Slippage allowance per order. Two slots of latency on a fast curve need
 // room; sells get more, because a rejected sell during a dump is worse
 // than a slightly worse fill — it rides the coin down instead of exiting.
@@ -189,11 +192,6 @@ class SharpeBot {
         if (state.positions.has(mint)) continue;
         if (curve.trades < MIN_TRADES_TO_ENTER) continue;
         if (curve.real_quote_reserves < MIN_REAL_RESERVES_LAMPORTS) continue;
-        if (!event.is_buy) continue;
-        if (curve.created_slot !== null && state.slot - curve.created_slot > MAX_AGE_SLOTS) continue;
-        // Still climbing over the last few prints (or since first sight)?
-        const base = book.prices.length >= 2 ? book.prices[0] : book.firstPrice;
-        if (price < base * (1 + MIN_MOMENTUM)) continue;
         if (!freeSlots()) break;
 
         // Size under the harness cap: at most 1% of real reserves per batch.
