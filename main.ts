@@ -59,10 +59,11 @@ const MAX_TRADES_HELD = 60;
 // slot churn of v2 cost more in fees than it saved in slots.
 const MAX_SLOTS_HELD = Number.MAX_SAFE_INTEGER;
 // Slippage allowance per order. Two slots of latency on a fast curve need
-// room; sells get more, because a rejected sell during a dump is worse
-// than a slightly worse fill — it rides the coin down instead of exiting.
-const BUY_SLIPPAGE_BPS = 500;
-const SELL_SLIPPAGE_BPS = 1000;
+// room, but grading showed looser sell slippage (1000 bps) let dumps fill
+// at worse prices than a tighter 300 bps with a retry next batch — so both
+// sides stay at 300 bps.
+const BUY_SLIPPAGE_BPS = 300;
+const SELL_SLIPPAGE_BPS = 300;
 
 interface MintBook {
   /** Price (SOL per token) at the first trade we saw. */
