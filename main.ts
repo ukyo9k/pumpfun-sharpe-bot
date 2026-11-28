@@ -3,10 +3,12 @@
 // Idea, in one paragraph: on pump.fun almost every coin's only reliable edge
 // is being early. A coin's first real buyers push its bonding curve up fast,
 // and the move fades within a few dozen trades, so this bot buys a coin the
-// moment its curve shows genuine early demand, takes a small fixed-size
-// position, and exits on a modest take-profit, a tight stop-loss, or a trade
-// count timeout — whichever comes first. No leverage, no shorts, no chasing
-// old coins, one shot per mint, at most five open positions. Everything is a
+// moment its curve shows genuine, still-climbing early demand (a buy print,
+// real reserves past 0.5 SOL, price up 3% over the last few prints, coin
+// younger than ~3 hours), takes a small fixed-size position, and exits on a
+// modest take-profit, a tight stop-loss, or a trade-count / wall-clock
+// timeout — whichever comes first. No leverage, no shorts, no chasing old
+// coins, one shot per mint, at most five open positions. Everything is a
 // pure function of the replayed state: no clock, no randomness, no network,
 // so the two grading runs agree byte for byte.
 //
@@ -40,21 +42,37 @@ const MIN_BUY_LAMPORTS = 12_000_000n;
 const MIN_REAL_RESERVES_LAMPORTS = 500_000_000n;
 // Wait for at least this many trades so the first print is not the only one.
 const MIN_TRADES_TO_ENTER = 2;
+// The trigger must be a buy, and the price must still be climbing: at least
+// +3% over the last few prints, so we join live demand, not a stale coin
+// that crossed the reserve line hours ago and went flat.
+const MIN_MOMENTUM = 0.03;
+// Skip coins older than this (~3.3h at ~2.5 slots/s): their early move is over.
+const MAX_AGE_SLOTS = 30000;
 // Exits, measured against the filled cost basis (quote spent / tokens got).
-const TAKE_PROFIT = 0.12; // +12%
-const STOP_LOSS = 0.08; // -8%
+const TAKE_PROFIT = 0.15; // +15%
+const STOP_LOSS = 0.07; // -7%
 // Give up after this many further trades on the mint, whatever the price.
-const MAX_TRADES_HELD = 60;
-// Slippage allowance per order. Two slots of latency on a fast curve need room.
-const MAX_SLIPPAGE_BPS = 300;
+const MAX_TRADES_HELD = 40;
+// ... or after this many slots (~24 min) even if the coin barely trades:
+// a dead coin must not sit in one of the five slots for hours.
+const MAX_SLOTS_HELD = 3600;
+// Slippage allowance per order. Two slots of latency on a fast curve need
+// room; sells get more, because a rejected sell during a dump is worse
+// than a slightly worse fill — it rides the coin down instead of exiting.
+const BUY_SLIPPAGE_BPS = 500;
+const SELL_SLIPPAGE_BPS = 1000;
 
 interface MintBook {
   /** Price (SOL per token) at the first trade we saw. */
   firstPrice: number;
+  /** Last few trade prices, oldest first (at most 6): the momentum window. */
+  prices: number[];
   /** Filled cost basis once our buy lands; null while no buy has filled. */
   buyPrice: number | null;
   /** Curve trade count at the batch our buy filled. */
   buyTradeCount: number;
+  /** Slot our buy filled at (for the slot-based hold timeout). */
+  buySlot: number;
   /** Client id of a buy still waiting for its fill, if any. */
   pendingBuyId: string | null;
 }
@@ -83,8 +101,19 @@ class SharpeBot {
   private bookFor(mint: string, price: number): MintBook {
     let book = this.books.get(mint);
     if (book === undefined) {
-      book = { firstPrice: price, buyPrice: null, buyTradeCount: 0, pendingBuyId: null };
+      book = { firstPrice: price, prices: [price], buyPrice: null, buyTradeCount: 0, buySlot: 0, pendingBuyId: null };
       this.books.set(mint, book);
+    }
+    return book;
+  }
+
+  /** Record a trade print in the mint's momentum window. */
+  private noteTrade(mint: string, price: number): MintBook {
+    const book = this.bookFor(mint, price);
+    const last = book.prices[book.prices.length - 1];
+    if (last !== price) {
+      book.prices.push(price);
+      if (book.prices.length > 6) book.prices.shift();
     }
     return book;
   }
@@ -105,6 +134,7 @@ class SharpeBot {
           book.buyPrice = spent / tokens;
           const curve = state.curves.get(fill.mint);
           book.buyTradeCount = curve !== undefined ? curve.trades : 0;
+          book.buySlot = fill.slot;
         }
         book.pendingBuyId = null;
       } else {
@@ -123,13 +153,15 @@ class SharpeBot {
       const price = priceOf(curve);
       if (price <= 0) continue;
       const ret = price / book.buyPrice - 1;
-      const agedOut = curve.trades - book.buyTradeCount >= MAX_TRADES_HELD;
+      const agedOut =
+        curve.trades - book.buyTradeCount >= MAX_TRADES_HELD ||
+        state.slot - book.buySlot >= MAX_SLOTS_HELD;
       if (ret >= TAKE_PROFIT || ret <= -STOP_LOSS || agedOut) {
         orders.push({
           side: "sell",
           mint,
           token_amount: holding.token_amount,
-          max_slippage_bps: MAX_SLIPPAGE_BPS,
+          max_slippage_bps: SELL_SLIPPAGE_BPS,
           client_id: this.nextId(),
         });
       }
@@ -147,12 +179,21 @@ class SharpeBot {
       for (const event of batch.events) {
         if (event.event !== "TradeEvent") continue;
         const mint = event.mint;
-        if (this.traded.has(mint)) continue;
-        if (state.positions.has(mint)) continue;
         const curve = state.curves.get(mint);
         if (curve === undefined || curve.complete) continue;
+        const price = priceOf(curve);
+        if (price <= 0) continue;
+        // Record the print first: the momentum window needs every trade.
+        const book = this.noteTrade(mint, price);
+        if (this.traded.has(mint)) continue;
+        if (state.positions.has(mint)) continue;
         if (curve.trades < MIN_TRADES_TO_ENTER) continue;
         if (curve.real_quote_reserves < MIN_REAL_RESERVES_LAMPORTS) continue;
+        if (!event.is_buy) continue;
+        if (curve.created_slot !== null && state.slot - curve.created_slot > MAX_AGE_SLOTS) continue;
+        // Still climbing over the last few prints (or since first sight)?
+        const base = book.prices.length >= 2 ? book.prices[0] : book.firstPrice;
+        if (price < base * (1 + MIN_MOMENTUM)) continue;
         if (!freeSlots()) break;
 
         // Size under the harness cap: at most 1% of real reserves per batch.
@@ -164,9 +205,6 @@ class SharpeBot {
         const txFee = state.txFeeLamports();
         if (state.freeCashLamports() - spentThisReply < size + txFee) continue;
 
-        const price = priceOf(curve);
-        if (price <= 0) continue;
-        const book = this.bookFor(mint, price);
         if (book.pendingBuyId !== null) continue;
         const id = this.nextId();
         book.pendingBuyId = id;
@@ -177,7 +215,7 @@ class SharpeBot {
           side: "buy",
           mint,
           quote_lamports: size,
-          max_slippage_bps: MAX_SLIPPAGE_BPS,
+          max_slippage_bps: BUY_SLIPPAGE_BPS,
           client_id: id,
         });
       }
